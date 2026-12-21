@@ -38,7 +38,7 @@ tests:
     python_env: *pytest_env
     command: |
       set -euo pipefail
-      python -m pytest build/tests -q -k "external_build_target_file_is_ignored or target_package_options_are_passed_to_peripheral_cmake or target_all_builds_nonros2_ros2_and_rootfs or all_without_target_builds_discovered_nonros2_and_ros2_workspaces or cmake_without_target_builds_discovered_nonros2_only or ros2_target_build_selects_target_ros2_packages_only"
+      python -m pytest build/tests -q -k "external_build_target_file_is_ignored or target_package_options_are_passed_to_peripheral_cmake or target_all_builds_nonros2_ros2_and_rootfs or target_build_runs_middleware_script_once or all_without_target_builds_discovered_nonros2_and_ros2_workspaces or cmake_without_target_builds_discovered_nonros2_only or ros2_target_build_selects_target_ros2_packages_only"
 
   - name: build-ros2-flows
     description: Validates ROS2 package build and dependency ordering behavior.

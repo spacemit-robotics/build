@@ -240,8 +240,18 @@ build_ros2_middleware() {
     done
 
     local ros2_packages=()
+    local built_custom=0
     for pkg_path in "${enabled_packages[@]}"; do
       if [[ "${pkg_path}" == ros2/* ]]; then
+        # A CMake bundle can own its colcon workspace. Use the same entry as
+        # build_single_package, never pass its metadata-only root to colcon.
+        local pkg_dir="${REPO_ROOT}/middleware/${pkg_path}"
+        if [[ -f "${pkg_dir}/build.sh" && -x "${pkg_dir}/build.sh" &&
+              "$(get_package_build_type "${pkg_dir}")" == cmake ]]; then
+          build_one_nonros2_pkg "middleware/${pkg_path}" || return $?
+          built_custom=1
+          continue
+        fi
         local rel_path="${pkg_path#ros2/}"
         local mapped_packages
         mapfile -t mapped_packages < <(map_config_path_to_ros2_package "middleware/ros2" "${rel_path}" 2>/dev/null)
@@ -253,7 +263,7 @@ build_ros2_middleware() {
 
     packages=("${ros2_packages[@]}")
     if [[ ${#packages[@]} -eq 0 ]]; then
-      echo "[build] No enabled ROS2 middleware packages in configuration"
+      [[ "${built_custom}" == 1 ]] || echo "[build] No enabled ROS2 middleware packages in configuration"
       return 0
     fi
   fi

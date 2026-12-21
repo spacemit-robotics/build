@@ -2613,6 +2613,50 @@ def test_target_all_builds_nonros2_ros2_and_rootfs(tmp_path: Path) -> None:
     assert (sdk / "output" / "rootfs" / "share" / "fake" / "installed").exists()
 
 
+def test_target_build_runs_middleware_script_once_before_ros_application(tmp_path: Path) -> None:
+    sdk = make_sdk(tmp_path)
+    fake_bin, fake_state = make_fake_tools(tmp_path)
+    package = "middleware/ros2/bundle"
+    write_package(sdk, package, name="bundle", build_type="cmake")
+    write_file(
+        sdk / package / "build.sh",
+        """
+        #!/usr/bin/env bash
+        set -eu
+        echo "custom bundle" >> "$FAKE_TOOL_LOG"
+        mkdir -p "$PREFIX/share"
+        touch "$PREFIX/share/bundle-ready"
+        """,
+        executable=True,
+    )
+    write_package(sdk, "middleware/ros2/messages", name="messages", build_type="ament_cmake")
+    write_package(sdk, "application/ros2/demo", name="demo_node", build_type="ament_cmake")
+    write_file(sdk / "fake_ros_setup.sh", "export ROS_FAKE_SETUP=1\n")
+    write_file(
+        sdk / "target/k3-bundle.json",
+        """
+        {"enabled_packages": ["middleware/ros2/bundle", "middleware/ros2/messages", "application/ros2/demo"]}
+        """,
+    )
+    command = (
+        'SROBOTIS_SKIP_DEPS_CHECK=1 ROS_SETUP="$PWD/fake_ros_setup.sh" '
+        'BUILD_TARGET=k3-bundle ./build/build.sh all'
+    )
+    result = run_cmd(sdk, command, fake_bin=fake_bin, fake_state=fake_state)
+    assert result.returncode == 0, result.stdout
+    log = read_log(fake_state)
+    assert log.count("custom bundle") == 1
+    assert "--packages-select messages" in log
+    assert all("bundle" not in line.split() for line in log.splitlines() if line.startswith("colcon "))
+    assert log.index("custom bundle") < log.index("--packages-select demo_node")
+    assert (sdk / "output/rootfs/share/bundle-ready").is_file()
+
+    write_file(sdk / package / "build.sh", "#!/usr/bin/env bash\nexit 37\n", executable=True)
+    result = run_cmd(sdk, command, fake_bin=fake_bin, fake_state=fake_state)
+    assert result.returncode != 0, result.stdout
+    assert read_log(fake_state).count("--packages-select demo_node") == 1
+
+
 def test_all_without_target_builds_discovered_nonros2_and_ros2_workspaces(tmp_path: Path) -> None:
     sdk = make_sdk(tmp_path)
     fake_bin, fake_state = make_fake_tools(tmp_path)
