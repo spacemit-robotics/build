@@ -27,7 +27,7 @@ tests:
     python_env: *pytest_env
     command: |
       set -euo pipefail
-      python -m pytest build/tests -q -k "package_with_deps_installs_dependency_system_dep_by_basename or package_with_deps_builds_transitive_sdk_deps_and_checks_system_deps or package_with_deps_filters_dependency_system_deps_by_arch or package_dependency_system_deps_are_deduplicated or package_dependency_custom_check_must_pass_after_install or target_with_deps_installs_dependency_system_deps"
+      python -m pytest build/tests -q -k "package_with_deps_installs_dependency_system_dep_by_basename or package_with_deps_builds_transitive_sdk_deps_and_checks_system_deps or package_with_deps_filters_dependency_system_deps_by_arch or package_dependency_system_deps_are_deduplicated or package_dependency_custom_check_must_pass_after_install or target_with_deps_installs_dependency_system_deps or board_dependencies_before_jq_bootstrap or install_spacemit_onnxruntime or cross_bianbu_install_removes_legacy_onnxruntime"
 
   - name: build-target-full-flows
     description: Checks target-driven full build selection across non-ROS2, ROS2, and rootfs packages.

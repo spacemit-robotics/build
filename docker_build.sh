@@ -48,18 +48,6 @@ docker_build_host_enabled() {
   esac
 }
 
-read_docker_target_board() {
-  local config_file="${BUILD_CONFIG_FILE:-${BUILD_TARGET_FILE:-}}"
-  [[ -f "${config_file}" ]] || return 0
-
-  if has_jq; then
-    jq -r '.board // empty' "${config_file}" 2>/dev/null || true
-  else
-    sed -n 's/^[[:space:]]*"board"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-      "${config_file}" 2>/dev/null | head -n 1 || true
-  fi
-}
-
 docker_target_auto_resolve_dependencies() {
   local config_file="${BUILD_CONFIG_FILE:-}"
   if [[ -z "${config_file}" || ! -f "${config_file}" ]]; then
@@ -76,7 +64,7 @@ docker_target_auto_resolve_dependencies() {
 select_bianbu_docker_tag() {
   local target_name="${BUILD_TARGET:-}"
   local board
-  board="$(read_docker_target_board)"
+  board="$(read_target_board)"
 
   if [[ -z "${target_name}" && -n "${BUILD_CONFIG_FILE:-}" ]]; then
     target_name="$(basename "${BUILD_CONFIG_FILE}" .json)"

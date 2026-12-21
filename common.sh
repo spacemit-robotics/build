@@ -319,11 +319,21 @@ normalize_board_family() {
   esac
 }
 
+# The first dependency pass in a clean image can run before jq is installed.
+read_target_board() {
+  local config_file="${BUILD_CONFIG_FILE:-${BUILD_TARGET_FILE:-}}"
+  [[ -f "${config_file}" ]] || return 0
+
+  if has_jq; then
+    jq -r '.board // empty' "${config_file}" 2>/dev/null || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("board") or "")' \
+      < "${config_file}" 2>/dev/null || true
+  fi
+}
+
 target_board_family() {
-  local config_file="${BUILD_CONFIG_FILE:-}"
-  [[ -z "${config_file}" || ! -f "${config_file}" ]] && return 0
-  has_jq || return 0
-  normalize_board_family "$(jq -r '.board // ""' "${config_file}" 2>/dev/null || true)"
+  normalize_board_family "$(read_target_board)"
 }
 
 xml_board_matches_current() {
@@ -870,6 +880,27 @@ refresh_apt_package_index() {
   DEBIAN_FRONTEND=noninteractive "${refresh_cmd[@]}"
 }
 
+# Ask APT to resolve the replacement and fetch all archives before removing
+# the legacy runtime. Keep an existing Python binding in the same transaction.
+run_apt_install() {
+  local legacy_status
+  if [[ " $* " == *" spacemit-onnxruntime "* ]]; then
+    legacy_status="$(dpkg-query -W -f='${Status}' onnxruntime 2>/dev/null || true)"
+    case "${legacy_status}" in
+      ""|*" not-installed"|*" config-files") ;;
+      *)
+        if [[ " $* " != *" python3-spacemit-ort "* ]] &&
+           [[ "$(dpkg-query -W -f='${Status}' python3-spacemit-ort 2>/dev/null || true)" == "install ok installed" ]]; then
+          set -- "$@" python3-spacemit-ort
+        fi
+        set -- "$@" onnxruntime-
+        ;;
+    esac
+  fi
+  echo "[deps] Running: $*"
+  DEBIAN_FRONTEND=noninteractive "$@"
+}
+
 install_system_dependencies() {
   local missing_deps="$1"
   local auto_install="${AUTO_INSTALL_DEPS:-}"
@@ -877,7 +908,11 @@ install_system_dependencies() {
   [[ -z "${missing_deps}" ]] && return 0
 
   local deps_array=()
-  read -ra deps_array <<< "${missing_deps}"
+  if [[ -n "${ZSH_VERSION:-}" ]]; then
+    read -rA deps_array <<< "${missing_deps}"
+  else
+    read -ra deps_array <<< "${missing_deps}"
+  fi
   [[ ${#deps_array[@]} -eq 0 ]] && return 0
 
   echo "[deps] Installing missing dependencies: ${deps_array[*]}"
@@ -916,7 +951,7 @@ install_system_dependencies() {
     fi
   fi
 
-  if [[ "${install_cmd[0]}" == "sudo" ]] && ! sudo -n true 2>/dev/null; then
+  if [[ "${install_cmd[*]}" == "sudo "* ]] && ! sudo -n true 2>/dev/null; then
     echo "[deps] Requesting sudo privileges for apt install..."
   fi
 
@@ -927,34 +962,7 @@ install_system_dependencies() {
     fi
   fi
 
-  local legacy_onnxruntime_status=""
-  local spacemit_onnxruntime_status=""
-  if [[ " ${deps_array[*]} " == *" spacemit-onnxruntime "* ]]; then
-    legacy_onnxruntime_status="$(dpkg-query -W -f='${Status}' onnxruntime 2>/dev/null || true)"
-    spacemit_onnxruntime_status="$(dpkg-query -W -f='${Status}' spacemit-onnxruntime 2>/dev/null || true)"
-  fi
-  if [[ " ${deps_array[*]} " == *" spacemit-onnxruntime "* ]] &&
-     [[ -n "${legacy_onnxruntime_status}" && "${legacy_onnxruntime_status}" != "install ok not-installed" ]] &&
-     [[ "${spacemit_onnxruntime_status}" != "install ok installed" ]]; then
-    local remove_cmd=()
-    local remove_cmd_text
-    if [[ "$(id -u)" -eq 0 ]]; then
-      remove_cmd=("${apt_bin}" "remove" "-y" "onnxruntime")
-      remove_cmd_text="${apt_bin} remove -y onnxruntime"
-    else
-      remove_cmd=("sudo" "${apt_bin}" "remove" "-y" "onnxruntime")
-      remove_cmd_text="sudo ${apt_bin} remove -y onnxruntime"
-    fi
-    echo "[deps] Removing conflicting legacy package before installing spacemit-onnxruntime: onnxruntime"
-    echo "[deps] Running: ${remove_cmd_text}"
-    if ! DEBIAN_FRONTEND=noninteractive "${remove_cmd[@]}"; then
-      echo "[deps] ERROR: Failed to remove conflicting package: onnxruntime" >&2
-      return 1
-    fi
-  fi
-
-  echo "[deps] Running: ${install_cmd_text} ${deps_array[*]}"
-  if DEBIAN_FRONTEND=noninteractive "${install_cmd[@]}" "${deps_array[@]}"; then
+  if run_apt_install "${install_cmd[@]}" "${deps_array[@]}"; then
     echo "[deps] Successfully installed dependencies"
     echo "[deps] Verifying installation..."
     for dep in "${deps_array[@]}"; do
@@ -966,6 +974,9 @@ install_system_dependencies() {
     done
     return 0
   else
+    if [[ " ${deps_array[*]} " == *" spacemit-onnxruntime "* && "${BUILD_TARGET:-}" == k1-* ]]; then
+      echo "[deps] K1: check 'apt-cache policy spacemit-onnxruntime'. If unavailable, use m_enable_docker_build with the Bianbu 2.3 image and retry." >&2
+    fi
     echo "[deps] ERROR: Failed to install dependencies" >&2
     return 1
   fi
