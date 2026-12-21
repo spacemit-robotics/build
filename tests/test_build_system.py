@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
 import subprocess
 import textwrap
 from pathlib import Path
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -147,10 +150,16 @@ def make_fake_tools(tmp_path: Path) -> tuple[Path, Path]:
         set -euo pipefail
         echo "apt-get $*" >> "${FAKE_TOOL_LOG}"
         if [[ "${1:-}" == "install" ]]; then
+          [[ "${FAKE_INSTALL_FAIL:-0}" != 1 ]] || exit 100
           shift
           for arg in "$@"; do
             [[ "${arg}" == -* ]] && continue
-            echo "${arg}" >> "${FAKE_APT_DB}"
+            if [[ "${arg}" == *- ]]; then
+              grep -vx -- "${arg%-}" "${FAKE_APT_DB}" > "${FAKE_APT_DB}.tmp" || true
+              mv "${FAKE_APT_DB}.tmp" "${FAKE_APT_DB}"
+            else
+              echo "${arg}" >> "${FAKE_APT_DB}"
+            fi
           done
         elif [[ "${1:-}" == "remove" ]]; then
           shift
@@ -293,13 +302,15 @@ def run_cmd(
     )
     if fake_bin is not None and fake_state is not None:
         env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+        env.pop("BASH_ENV", None)
+        env["FAKE_BIN"] = str(fake_bin)
         env["FAKE_TOOL_LOG"] = str(fake_state / "tools.log")
         env["FAKE_APT_DB"] = str(fake_state / "apt.db")
         (fake_state / "apt.db").touch()
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
-        ["bash", "-lc", command],
+        ["bash", "-c" if fake_bin is not None else "-lc", command],
         cwd=sdk,
         env=env,
         text=True,
@@ -1244,22 +1255,49 @@ def test_native_dependency_check_filters_sysdeps_by_board_family(tmp_path: Path)
     assert "k3-only-lib" not in result.stdout
 
 
-def test_install_spacemit_onnxruntime_removes_legacy_onnxruntime(tmp_path: Path) -> None:
+def test_board_dependencies_before_jq_bootstrap(tmp_path: Path) -> None:
+    sdk = make_sdk(tmp_path)
+    write_package(sdk, "components/vision", sysdeps=[{"name": "libavdevice-dev", "board": "k1"}])
+    for board, indent in (("k1", None), ("k3", None), ("k1", 2), ("k3", 2)):
+        config = {"nested": {"board": "k3" if board == "k1" else "k1"}, "board": f"{board}-test"}
+        write_file(sdk / "target" / f"{board}-minimal.json", json.dumps(config, indent=indent))
+        result = run_cmd(
+            sdk,
+            "source ./build/common.sh; has_jq() { return 1; }; "
+            "load_build_config; read_package_sysdeps_lines components/vision",
+            extra_env={"BUILD_TARGET": f"{board}-minimal"},
+        )
+        assert result.returncode == 0, result.stdout
+        assert ("libavdevice-dev" in result.stdout) == (board == "k1")
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_install_spacemit_onnxruntime_removes_legacy_onnxruntime(tmp_path: Path, shell: str) -> None:
+    if not shutil.which(shell):
+        pytest.skip(f"{shell} not installed")
     sdk = make_sdk(tmp_path)
     fake_bin, fake_state = make_fake_tools(tmp_path)
     (fake_state / "apt.db").write_text("onnxruntime\n", encoding="utf-8")
 
     result = run_cmd(
         sdk,
-        "AUTO_INSTALL_DEPS=yes bash -lc 'source ./build/common.sh; install_system_dependencies spacemit-onnxruntime'",
+        f"""{shell} -f -ec '
+          export PATH="$FAKE_BIN:$PATH"
+          REPO_ROOT=$PWD
+          source ./build/common.sh
+          install_system_dependencies "cmake git"
+          install_system_dependencies spacemit-onnxruntime
+        '""",
         fake_bin=fake_bin,
         fake_state=fake_state,
+        extra_env={"AUTO_INSTALL_DEPS": "yes"},
     )
 
     assert result.returncode == 0, result.stdout
     log = read_log(fake_state)
-    assert "apt-get remove -y onnxruntime" in log
-    assert log.index("apt-get remove -y onnxruntime") < log.index("apt-get install -y spacemit-onnxruntime")
+    assert "apt-get install -y cmake git" in log
+    assert "apt-get remove" not in log
+    assert "apt-get install -y spacemit-onnxruntime onnxruntime-" in log
     apt_db = (fake_state / "apt.db").read_text(encoding="utf-8").splitlines()
     assert "onnxruntime" not in apt_db
     assert "spacemit-onnxruntime" in apt_db
@@ -1291,15 +1329,37 @@ def test_install_spacemit_onnxruntime_removes_unpacked_legacy_onnxruntime(tmp_pa
 
     result = run_cmd(
         sdk,
-        "AUTO_INSTALL_DEPS=yes bash -lc 'source ./build/common.sh; install_system_dependencies spacemit-onnxruntime'",
+        "source ./build/common.sh; AUTO_INSTALL_DEPS=yes install_system_dependencies spacemit-onnxruntime",
         fake_bin=fake_bin,
         fake_state=fake_state,
     )
 
     assert result.returncode == 0, result.stdout
     log = read_log(fake_state)
-    assert "apt-get remove -y onnxruntime" in log
-    assert log.index("apt-get remove -y onnxruntime") < log.index("apt-get install -y spacemit-onnxruntime")
+    assert "apt-get remove" not in log
+    assert "apt-get install -y spacemit-onnxruntime onnxruntime-" in log
+
+
+def test_install_spacemit_onnxruntime_failure_keeps_runtime_and_binding(tmp_path: Path) -> None:
+    sdk = make_sdk(tmp_path)
+    fake_bin, fake_state = make_fake_tools(tmp_path)
+    before = "onnxruntime\npython3-spacemit-ort\n"
+    (fake_state / "apt.db").write_text(before, encoding="utf-8")
+
+    result = run_cmd(
+        sdk,
+        "source ./build/common.sh; install_system_dependencies spacemit-onnxruntime",
+        fake_bin=fake_bin,
+        fake_state=fake_state,
+        extra_env={"FAKE_INSTALL_FAIL": "1", "AUTO_INSTALL_DEPS": "yes", "BUILD_TARGET": "k1-muse-pipro-minimal"},
+    )
+
+    assert result.returncode != 0, result.stdout
+    assert "m_enable_docker_build" in result.stdout
+    assert read_log(fake_state).splitlines() == [
+        "apt-get install -y spacemit-onnxruntime python3-spacemit-ort onnxruntime-"
+    ]
+    assert (fake_state / "apt.db").read_text(encoding="utf-8") == before
 
 
 def test_dpkg_check_requires_installed_status(tmp_path: Path) -> None:
@@ -1399,42 +1459,38 @@ def test_bianbu_23_containers_use_v23_updates_suite() -> None:
 
 def test_cross_bianbu_install_removes_legacy_onnxruntime(tmp_path: Path) -> None:
     sdk = make_sdk(tmp_path)
-    fake_bin = tmp_path / "fake-bin"
-    fake_state = tmp_path / "fake-state"
-    fake_bin.mkdir()
-    fake_state.mkdir()
-    log = fake_state / "tools.log"
+    fake_bin, fake_state = make_fake_tools(tmp_path)
+    (fake_state / "apt.db").write_text("onnxruntime\n", encoding="utf-8")
     write_file(
         fake_bin / "docker",
-        f"""
+        """
         #!/usr/bin/env bash
         set -euo pipefail
-        echo "docker $*" >> {log}
-        last_arg="${{@: -1}}"
-        if [[ "${{1:-}}" == "exec" ]] && \\
-          [[ "$*" == *'test "$(dpkg-query'* ]] && \\
-          [[ "${{last_arg}}" == "spacemit-onnxruntime" ]]; then
-          exit 1
-        fi
-        exit 0
+        [[ "$1" == exec && "$2" == fake-bianbu && "$3" == bash && "$4" == -lc ]]
+        shift 4
+        # Do not let login profiles replace the test PATH with the host PATH.
+        for tool in apt-get dpkg-query; do
+          [[ "$(command -v "$tool")" == "$FAKE_BIN/$tool" ]] || exit 1
+        done
+        exec bash --noprofile --norc -c "$@"
         """,
         executable=True,
     )
 
     result = run_cmd(
         sdk,
-        "SROBOTIS_CROSS_BUILD_SH_NO_MAIN=1 PATH='{fake_bin}':$PATH bash -lc '"
-        "source ./build/cross_build.sh; "
-        "line=\"required${{CROSS_DEP_SEP}}spacemit-onnxruntime"
-        "${{CROSS_DEP_SEP}}dpkg${{CROSS_DEP_SEP}}spacemit-onnxruntime\"; "
-        "install_deps_in_container fake-bianbu \"Bianbu sysroot\" \"$line\""
-        "'".format(fake_bin=fake_bin),
+        "SROBOTIS_CROSS_BUILD_SH_NO_MAIN=1; source ./build/cross_build.sh; "
+        "install_deps_in_container fake-bianbu 'Bianbu sysroot' "
+        "'required|spacemit-onnxruntime|dpkg|spacemit-onnxruntime'",
+        fake_bin=fake_bin,
+        fake_state=fake_state,
     )
 
     assert result.returncode == 0, result.stdout
-    log_text = log.read_text(encoding="utf-8")
-    assert "apt-get remove -y onnxruntime" in log_text
-    assert log_text.index("apt-get remove -y onnxruntime") < log_text.index("apt-get update && apt-get install -y")
+    assert read_log(fake_state).splitlines() == [
+        "apt-get update",
+        "apt-get install -y spacemit-onnxruntime onnxruntime-",
+    ]
 
 
 def test_cross_build_selects_ubuntu_image_by_target_family(tmp_path: Path) -> None:

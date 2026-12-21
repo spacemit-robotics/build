@@ -883,19 +883,13 @@ install_deps_in_container() {
   fi
 
   echo "[cross] Installing ${label} dependencies: ${missing[*]}"
-  if [[ " ${missing[*]} " == *" spacemit-onnxruntime "* ]]; then
-    docker exec "${container}" bash -lc '
-      set -euo pipefail
-      export DEBIAN_FRONTEND=noninteractive
-      legacy_status="$(dpkg-query -W -f=\${Status} onnxruntime 2>/dev/null || true)"
-      spacemit_status="$(dpkg-query -W -f=\${Status} spacemit-onnxruntime 2>/dev/null || true)"
-      if [[ -n "${legacy_status}" && "${legacy_status}" != "install ok not-installed" ]] &&
-         [[ "${spacemit_status}" != "install ok installed" ]]; then
-        apt-get remove -y onnxruntime
-      fi
-    '
-  fi
-  docker exec "${container}" bash -lc 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y "$@"' _ "${missing[@]}"
+  # Query installed packages in the target container, never on the host.
+  docker exec "${container}" bash -lc "$(declare -f run_apt_install)"'
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    run_apt_install apt-get install -y "$@"
+  ' _ "${missing[@]}"
 }
 
 cross_sysroot_deps_fingerprint() {

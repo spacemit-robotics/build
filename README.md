@@ -74,7 +74,7 @@ CI 不定义新的构建语义，只负责在合适的时机调用上面的构�
 ### 基础要求
 
 - **Shell**：Bash 或 Zsh（脚本兼容两者）。
-- **系统**：推荐 Bianbu 2.2 以上、Ubuntu 24.04 以上。
+- **系统**：推荐使用 Bianbu 2.3 及以上版本或 Ubuntu 24.04 及以上版本。
 - **必需**：`jq` 用于解析 `target/*.json`。
 
 ### 必须依赖
@@ -131,8 +131,7 @@ Docker 封装只包裹需要 target 上下文的构建命令：
   作为持久化 HOME。
 - 依赖安装后会默认把当前仓库的 `output/` 属主修正回宿主 uid/gid，避免历史 root-owned 文件阻塞后续编译。
 - Docker 构建中如果未显式指定 `-jN`，默认使用宿主 `nproc` 作为并行度，以加快编译。
-- k1 / Bianbu 2.3 容器会自动补齐 apt suite：将 `bianbu-v2.2-updates` 调整为
-  `bianbu-v2.3-updates`，并加入 `noble-ros`；同时设置对应 apt pin。
+- K1 的 Bianbu 2.3 容器自动配置 `bianbu-v2.3-updates` 和 `noble-ros` 软件源及其优先级。
 - `SROBOTIS_DOCKER_DEVICES` 可把宿主 `/dev/*` 设备透传进容器，适合需要访问板卡设备或特殊节点的构建
   / 测试流程；非 `/dev/` 路径会被拒绝。
 - Docker 封装逻辑在 `build/docker_build.sh`，`build/build.sh` 只保留入口判断；板端直接编译不会进入
