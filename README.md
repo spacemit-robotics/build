@@ -379,6 +379,7 @@ BUILD_TARGET=k3-com260-reachy-mini ./build/cross_build.sh runtime-deps --include
 交叉编译全局依赖由以下文件声明：
 
 - `build/package.xml`：普通构建基础依赖，也会进入交叉编译 host 依赖。
+- `build/package_python.xml`：仅启用 `--py` 时加入的 Python wheel 构建依赖（交叉编译时安装到 host）。
 - `build/package_cross.xml`：交叉编译专用全局依赖，例如 riscv64 gcc/g++、binutils、meson、ninja。
 - `build/package_ros2_cross.xml`：交叉编译 ROS2 包时才加入的 host/target 依赖。
 
@@ -509,9 +510,9 @@ cd components/peripherals/lidar
 
 ### Python wheel 包（可选）
 
-部分组件在 **`python/pyproject.toml`** 或 **包根目录 `pyproject.toml`** 下提供可发布的 Python 包。默认 **不** 打 wheel；需要时在**同一次**全量/CMake/单包构建中加上 **`--py`**（或通过 `m -py` / `mm -py` 转发给 `build.sh`）。
+部分组件在 **`python/pyproject.toml`** 或 **包根目录 `pyproject.toml`** 下提供可发布的 Python 包。Vision 等通过 `src/python/build_wheel.sh` 和 CMake `python_wheel` 目标打包的组件也支持此入口。SDK 默认不主动打 wheel；需要时加上 **`--py`**（或 `m -py` / `mm -py`）。
 
-**前置**：系统已安装 **`python3`（例如 3.14）** 只表示解释器可用；打 wheel 还需要：**`python3-build`**（提供 `python3 -m build`）与 **`pybind11-dev`**（多数 C++ bindings 需要 `find_package(pybind11 CONFIG)`）。使用 **`m -py` / `mm -py` / `./build/build.sh --py`** 时，若缺这些依赖，会在 wheel 阶段直接报错并中止（不再跳过）。
+**前置**：Python 打包工具由 `build/package_python.xml` 声明，仅在 `--py` 构建时检查和安装。单独执行 `python_wheels.sh` 前需准备这些工具，例如 `sudo apt install python3-dev pybind11-dev python3-pybind11 python3-build python3-setuptools python3-wheel`。普通构建不要求这些全局 Python 打包依赖。
 
 **入口示例**
 
@@ -529,7 +530,7 @@ m -py -C
 cd components/model_zoo/asr
 mm -py
 
-# 仅重打 wheel（不重跑 CMake）：在仓库根目录
+# 仅构建 wheel：在仓库根目录（CMake 管理的 wheel 按需编译扩展）
 ./build/python_wheels.sh components/model_zoo/asr
 ./build/python_wheels.sh components/agent_tools/mlink/gateway
 ```
@@ -540,7 +541,7 @@ mm -py
 
 - 跳过 `components/thirdparty/` 下的包（避免对 vendor 误跑）。
 - wheel 构建会使用与 CMake 安装一致的 **`PREFIX`**（默认 `output/staging`），并前置 `CMAKE_PREFIX_PATH` / `PKG_CONFIG_PATH` / `LD_LIBRARY_PATH`，便于扩展模块找到已安装的库。
-- 若 `pyproject.toml` 不在上述两种路径（例如仅在子目录 `py_wheel/`），当前构建系统**不会**自动发现；可单独执行 `./build/python_wheels.sh` 并传入该组件在仓库中的包路径，或后续在组件内自行调用同一逻辑。
+- CMake 管理的 wheel 使用 `output/build/cmake/python-wheels/<包名>/` 独立构建目录，不改变普通 C++ 的构建缓存；当前产出的 wheel 复制到 `output/wheels/` 对应包目录。其他未符合上述约定的子目录不自动打包。
 
 实现上，wheel 逻辑集中在 **`build/python_wheels.sh`**：被 `nonros2.sh` **source** 时提供函数 `srobotis_maybe_build_python_wheel`；**直接执行**该文件时则仅对命令行列出的包打 wheel。
 

@@ -71,7 +71,7 @@ tests:
     python_env: *pytest_env
     command: |
       set -euo pipefail
-      python -m pytest build/tests -q -k "envsetup_m_and_mm_py_build_python_wheels or python_wheels_script_builds_requested_package"
+      python -m pytest build/tests -q -k "envsetup_m_and_mm_py_build_python_wheels or python_wheels_script_builds_requested_package or cmake_managed_python_wheel or python_wheel_dependencies_are_optional or dpkg_dependency_status or held_dependency_does_not_trigger_apt_install"
 
   - name: build-failure-flows
     description: Checks important user-facing build command failure paths and diagnostics.
