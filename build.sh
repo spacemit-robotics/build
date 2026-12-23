@@ -201,8 +201,14 @@ clean_single_package() {
     local build_dir
     build_dir="$(pkg_build_dir "${pkg_key}")"
     echo "[build] Cleaning CMake package build dir: ${build_dir}"
-          rm -rf "${build_dir}"
-        echo "[build] Clean complete"
+    rm -rf "${build_dir}"
+    local wheel_build_dir
+    wheel_build_dir="$(srobotis_python_wheel_build_dir "${pkg_key}")"
+    if [[ -d "${wheel_build_dir}" ]]; then
+      echo "[build] Cleaning Python wheel build dir: ${wheel_build_dir}"
+      rm -rf "${wheel_build_dir}"
+    fi
+    echo "[build] Clean complete"
     return 0
   fi
 
@@ -250,6 +256,7 @@ clean_build() {
 
 main() {
   local original_args=("$@")
+  local _want_python_wheels=0
 
   # Parse global flags that may appear before the command.
   # Supported:

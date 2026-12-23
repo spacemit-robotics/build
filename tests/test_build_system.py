@@ -1271,6 +1271,63 @@ def test_board_dependencies_before_jq_bootstrap(tmp_path: Path) -> None:
         assert ("libavdevice-dev" in result.stdout) == (board == "k1")
 
 
+@pytest.mark.parametrize("status,installed", [
+    ("install ok installed", True),
+    ("hold ok installed", True),
+    ("hold reinstreq installed", False),
+    ("install ok unpacked", False),
+    ("deinstall ok config-files", False),
+    ("", False),
+])
+def test_dpkg_dependency_status(tmp_path: Path, status: str, installed: bool) -> None:
+    sdk = make_sdk(tmp_path)
+    fake_bin, fake_state = make_fake_tools(tmp_path)
+    write_file(fake_bin / "dpkg-query", '#!/bin/bash\nprintf "%s" "$FAKE_STATUS"\n', executable=True)
+    result = run_cmd(
+        sdk,
+        "source build/common.sh; "
+        "check_cmd=$(deps_check_cmd_from_kind opencv-spacemit dpkg); eval \"$check_cmd\"",
+        fake_bin=fake_bin, fake_state=fake_state, extra_env={"FAKE_STATUS": status},
+    )
+    assert (result.returncode == 0) == installed, result.stdout
+
+
+def test_held_dependency_does_not_trigger_apt_install(tmp_path: Path) -> None:
+    sdk = make_sdk(tmp_path)
+    fake_bin, fake_state = make_fake_tools(tmp_path)
+    write_package(sdk, "components/vision", sysdeps=[("opencv-spacemit", None, None)], cmake=True)
+    write_file(fake_bin / "dpkg-query", '#!/bin/bash\nprintf "hold ok installed"\n', executable=True)
+    result = run_cmd(
+        sdk, "./build/build.sh package components/vision",
+        fake_bin=fake_bin, fake_state=fake_state, extra_env={"AUTO_INSTALL_DEPS": "yes"},
+    )
+    assert result.returncode == 0, result.stdout
+    assert "opencv-spacemit: found" in result.stdout
+    assert "apt-get install" not in read_log(fake_state)
+
+
+@pytest.mark.parametrize("wheel", [False, True])
+def test_python_wheel_dependencies_are_optional(tmp_path: Path, wheel: bool) -> None:
+    sdk = make_sdk(tmp_path)
+    write_package(sdk, "components/vision", cmake=True)
+    write_file(sdk / "target" / "k3-test.json", '{"board":"k3","enabled_packages":["components/vision"]}')
+    result = run_cmd(
+        sdk,
+        "source build/common.sh; collect_system_dependencies",
+        extra_env={"BUILD_TARGET": "k3-test", "_want_python_wheels": str(int(wheel))},
+    )
+    assert result.returncode == 0, result.stdout
+    for dependency in ("python3-build", "python3-pybind11", "pybind11-dev", "python3-dev"):
+        assert (f"|{dependency}|" in result.stdout) == wheel
+    result = run_cmd(
+        sdk,
+        f"BUILD_TARGET=k3-test ./build/cross_build.sh {'--py' if wheel else ''} deps package components/vision",
+    )
+    assert result.returncode == 0, result.stdout
+    host = cross_deps_section(result.stdout, "[cross] Host dependencies:")
+    assert ("python3-build" in host) == wheel
+
+
 @pytest.mark.parametrize("shell", ["bash", "zsh"])
 def test_install_spacemit_onnxruntime_removes_legacy_onnxruntime(tmp_path: Path, shell: str) -> None:
     if not shutil.which(shell):
@@ -2807,11 +2864,17 @@ def test_package_clean_removes_nonros2_package_build_dir(tmp_path: Path) -> None
     write_package(sdk, "components/foo", name="foo", cmake=True)
     build_dir = sdk / "output" / "build" / "cmake" / "pkgs" / "components_foo"
     write_file(build_dir / "CMakeCache.txt", "old\n")
+    wheel_build_dir = sdk / "output/build/cmake/python-wheels/components_foo"
+    write_file(wheel_build_dir / "CMakeCache.txt", "old\n")
+    other_wheel_dir = sdk / "output/build/cmake/python-wheels/components_bar"
+    write_file(other_wheel_dir / "CMakeCache.txt", "old\n")
 
     result = run_cmd(sdk, "./build/build.sh package components/foo clean")
 
     assert result.returncode == 0, result.stdout
     assert not build_dir.exists()
+    assert not wheel_build_dir.exists()
+    assert other_wheel_dir.exists()
 
 
 def test_package_clean_removes_ros2_package_build_and_install_outputs(tmp_path: Path) -> None:
@@ -3073,6 +3136,66 @@ def test_python_wheels_script_builds_requested_package(tmp_path: Path) -> None:
     assert "[wheel] Package: components/py_pkg" in result.stdout
     assert "[wheel] Done." in result.stdout
     assert list((sdk / "output" / "wheels" / "components_py_pkg").glob("*.whl"))
+
+
+@pytest.mark.parametrize("log_level", ["quiet", "verbose"])
+def test_cmake_managed_python_wheel(tmp_path: Path, log_level: str) -> None:
+    sdk = make_sdk(tmp_path)
+    fake_bin, fake_state = make_fake_tools(tmp_path)
+    add_fake_python_build_tool(fake_bin)
+    (fake_state / "apt.db").write_text("pybind11-dev\n", encoding="utf-8")
+    write_package(sdk, "components/vision", cmake=True)
+    pkg = sdk / "components" / "vision"
+    write_file(pkg / "src/python/pyproject.toml", "[build-system]\nrequires = []\n")
+    write_file(pkg / "src/python/build_wheel.sh", "#!/bin/bash\nexit 0\n", executable=True)
+    write_file(pkg / "src/python/dist/stale.whl", "old\n")
+    # The native CMake target produces a wheel in src/python/dist, not by
+    # invoking the SDK's generic PEP 517 command on the source package.
+    write_file(
+        fake_bin / "cmake",
+        """
+        #!/bin/bash
+        set -euo pipefail
+        echo "cmake $*" >> "$FAKE_TOOL_LOG"
+        if [[ "$1" == -S ]]; then
+          mkdir -p "$4"
+          printf '%s' "$2" > "$4/source-dir"
+        elif [[ "$1" == --build && " $* " == *" --target python_wheel "* ]]; then
+          [[ "${FAKE_SKIP_WHEEL:-0}" != "1" ]] || exit 0
+          src=$(cat "$2/source-dir")
+          sleep 0.01
+          touch "$src/src/python/dist/spacemit_vision-0.1.3+k3-cp314-cp314-linux_riscv64.whl"
+        fi
+        """, executable=True,
+    )
+    result = run_cmd(
+        sdk,
+        f"source build/envsetup.sh >/dev/null; cd components/vision; mm --log={log_level}; mm --log={log_level} -py",
+        fake_bin=fake_bin, fake_state=fake_state, extra_env={"SROBOTIS_SKIP_DEPS_CHECK": "1"},
+    )
+    assert result.returncode == 0, result.stdout
+    log = read_log(fake_state)
+    configure = [line for line in log.splitlines() if line.startswith("cmake -S ")]
+    assert len(configure) == 3
+    assert all("-DBUILD_PYTHON_BINDINGS=OFF -DBUILD_PYTHON_WHEEL=OFF" in line for line in configure[:2])
+    assert "python-wheels/components_vision" in configure[2]
+    assert "-DBUILD_PYTHON_BINDINGS=ON -DBUILD_PYTHON_WHEEL=ON" in configure[2]
+    assert "--target python_wheel" in log
+    assert "python3 -m build --wheel" not in log
+    out_dir = sdk / "output/wheels/components_vision"
+    assert [p.name for p in out_dir.glob("*.whl")] == ["spacemit_vision-0.1.3+k3-cp314-cp314-linux_riscv64.whl"]
+    # An explicit packaging request must also work without building/installing
+    # the C++ package first, and must fail if only stale wheels exist.
+    result = run_cmd(
+        sdk, "./build/python_wheels.sh components/vision", fake_bin=fake_bin, fake_state=fake_state,
+    )
+    assert result.returncode == 0, result.stdout
+    result = run_cmd(
+        sdk, "./build/python_wheels.sh components/vision", fake_bin=fake_bin, fake_state=fake_state,
+        extra_env={"FAKE_SKIP_WHEEL": "1"},
+    )
+    assert result.returncode != 0
+    assert "did not produce a new wheel" in result.stdout
 
 
 def test_docker_wrapper_adds_configured_devices(tmp_path: Path) -> None:

@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>spacemit_robot_build_python_deps</name>
+  <version>0.1.0</version>
+  <description>Optional build dependencies for Python wheels.</description>
+
+  <maintainer email="maintainer@example.com">SpacemiT</maintainer>
+  <license>Apache-2.0</license>
+
+  <system_depend>python3-dev</system_depend>
+  <system_depend>pybind11-dev</system_depend>
+  <system_depend>python3-pybind11</system_depend>
+  <system_depend>python3-build</system_depend>
+  <system_depend>python3-setuptools</system_depend>
+  <system_depend>python3-wheel</system_depend>
+
+  <export>
+    <!-- Dependency anchor only. -->
+  </export>
+</package>

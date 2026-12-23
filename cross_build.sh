@@ -69,6 +69,7 @@ Commands:
 Dependency ownership:
   - package.xml owns package-level system dependencies
   - build/package.xml owns build-system base dependencies
+  - build/package_python.xml owns optional Python wheel build dependencies
   - build/package_cross.xml owns cross-only global build dependencies
   - build/package_ros2_cross.xml owns cross-only ROS2 global dependencies
 EOF
@@ -127,7 +128,7 @@ cross_is_ros2_package_dir() {
 cross_default_realm_for_pkg() {
   local pkg_key="$1"
   case "${pkg_key}" in
-    build|build_cross|build_ros2_cross)
+    build|build_cross|build_python|build_ros2_cross)
       echo "host"
       ;;
     *)
@@ -261,7 +262,7 @@ cross_check_display_cmd() {
     dpkg)
       quoted="$(deps_shell_quote "${check_arg:-${dep_name}}")"
       # shellcheck disable=SC2016
-      printf 'test "$(dpkg-query -W -f=\${Status} %s 2>/dev/null || true)" = "install ok installed"\n' "${quoted}"
+      printf 'case "$(dpkg-query -W -f=\${Status} %s 2>/dev/null || true)" in *" ok installed") true ;; *) false ;; esac\n' "${quoted}"
       ;;
     command)
       quoted="$(deps_shell_quote "${check_arg:-${dep_name}}")"
@@ -329,6 +330,9 @@ cross_add_global_deps() {
   fi
   if [[ -f "${REPO_ROOT}/build/package_cross.xml" ]] && grep -q '<system_depend' "${REPO_ROOT}/build/package_cross.xml" 2>/dev/null; then
     read_cross_xml_sysdeps "build_cross" "${REPO_ROOT}/build/package_cross.xml"
+  fi
+  if [[ "${_want_python_wheels:-0}" == "1" ]]; then
+    read_cross_xml_sysdeps "build_python" "${REPO_ROOT}/build/package_python.xml"
   fi
 }
 
@@ -826,7 +830,7 @@ container_check_dependency() {
   local check_arg="$4"
   case "${check_kind}" in
     dpkg)
-      docker exec "${container}" bash -lc 'test "$(dpkg-query -W -f=\${Status} "$1" 2>/dev/null || true)" = "install ok installed"' _ "${check_arg:-${dep_name}}" >/dev/null 2>&1
+      docker exec "${container}" bash -lc 'case "$(dpkg-query -W -f=\${Status} "$1" 2>/dev/null || true)" in *" ok installed") true ;; *) false ;; esac' _ "${check_arg:-${dep_name}}" >/dev/null 2>&1
       ;;
     command)
       docker exec "${container}" bash -lc "command -v \"\$1\" >/dev/null" _ "${check_arg:-${dep_name}}" >/dev/null 2>&1
@@ -1828,10 +1832,15 @@ CROSS_PARSED_PAYLOAD=()
 cross_parse_args() {
   CROSS_PARSED_CMD="help"
   CROSS_PARSED_PAYLOAD=()
+  _want_python_wheels=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -j|-j*|-v|--log=*|--py|-py|--)
+      --py|-py)
+        _want_python_wheels=1
+        shift
+        ;;
+      -j|-j*|-v|--log=*|--)
         if [[ "$1" == "-j" ]]; then
           shift 2 || true
         else

@@ -206,6 +206,12 @@ build_one_nonros2_pkg() {
     extra="$(pkg_cmake_extra_args "${pkg_key}")"
     # Extra CMake -D options from mm (e.g. mm -DBUILD_STREAM_DEMO=ON)
     local cmake_user_args=()
+    # CMake-managed wheels use a separate opt-in build directory. Explicit
+    # user overrides are appended below, while old ON caches are cleared by
+    # default for the ordinary C++ build.
+    if srobotis_has_cmake_python_wheel "${pkg_dir}"; then
+      cmake_user_args+=(-DBUILD_PYTHON_BINDINGS=OFF -DBUILD_PYTHON_WHEEL=OFF)
+    fi
     if [[ -n "${SROBOTIS_CMAKE_EXTRA_ARGS:-}" ]]; then
       while IFS= read -r line; do
         [[ -n "${line}" ]] && cmake_user_args+=("${line}")

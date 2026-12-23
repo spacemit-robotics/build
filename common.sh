@@ -384,6 +384,10 @@ deps_shell_quote() {
   printf '%s\n' "${quoted}"
 }
 
+dpkg_package_installed() {
+  [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]
+}
+
 deps_check_cmd_from_kind() {
   local dep_name="$1"
   local check_kind="${2:-}"
@@ -400,7 +404,7 @@ deps_check_cmd_from_kind() {
     dpkg)
       quoted="$(deps_shell_quote "${check_arg:-${dep_name}}")"
       # shellcheck disable=SC2016
-      printf 'test "$(dpkg-query -W -f=\${Status} %s 2>/dev/null || true)" = "install ok installed"\n' "${quoted}"
+      printf 'case "$(dpkg-query -W -f=\${Status} %s 2>/dev/null || true)" in *" ok installed") true ;; *) false ;; esac\n' "${quoted}"
       ;;
     command)
       quoted="$(deps_shell_quote "${check_arg:-${dep_name}}")"
@@ -511,7 +515,8 @@ deps_option_matches_current() {
 }
 
 # Read <system_depend> from package.xml. Output lines: required|dep_name|check_cmd
-# Default check_cmd verifies dpkg status is "install ok installed". Optional attribute check="..." overrides it.
+# Default check_cmd accepts healthy installed packages, including held packages.
+# Optional attribute check="..." overrides it.
 # Optional attribute arch="..." limits the dependency to matching SDK_BUILD_ARCH/uname -m.
 read_sysdeps_lines_from_xml_file() {
   local pkg_xml="$1"
@@ -753,6 +758,13 @@ collect_system_dependencies() {
     done < <(read_package_sysdeps_lines "build")
   fi
 
+  if [[ "${_want_python_wheels:-0}" == "1" ]]; then
+    while IFS='|' read -r dep_type dep_name check_cmd; do
+      [[ -z "${dep_type}" || -z "${dep_name}" || -z "${check_cmd}" ]] && continue
+      echo "build_python|${dep_type}|${dep_name}|${check_cmd}"
+    done < <(read_sysdeps_lines_from_xml_file "${REPO_ROOT}/build/package_python.xml")
+  fi
+
   # Include ROS2 deps only when the current build needs ROS2.
   # - build.sh uses "auto" for target-driven "all" so jq bootstrap is retried
   # - "ros2" and untargeted "all" set BUILD_NEEDS_ROS2=1 directly
@@ -889,8 +901,7 @@ run_apt_install() {
     case "${legacy_status}" in
       ""|*" not-installed"|*" config-files") ;;
       *)
-        if [[ " $* " != *" python3-spacemit-ort "* ]] &&
-           [[ "$(dpkg-query -W -f='${Status}' python3-spacemit-ort 2>/dev/null || true)" == "install ok installed" ]]; then
+        if [[ " $* " != *" python3-spacemit-ort "* ]] && dpkg_package_installed python3-spacemit-ort; then
           set -- "$@" python3-spacemit-ort
         fi
         set -- "$@" onnxruntime-
@@ -966,7 +977,7 @@ install_system_dependencies() {
     echo "[deps] Successfully installed dependencies"
     echo "[deps] Verifying installation..."
     for dep in "${deps_array[@]}"; do
-      if [[ "$(dpkg-query -W -f='${Status}' "${dep}" 2>/dev/null || true)" == "install ok installed" ]]; then
+      if dpkg_package_installed "${dep}"; then
         echo "[deps] ✓ ${dep}: installed and verified"
       else
         echo "[deps] ⚠ ${dep}: installed but verification failed"
@@ -1072,6 +1083,13 @@ check_and_install_dependencies_for_package() {
       [[ -z "${dep_type}" || -z "${dep_name}" || -z "${check_cmd}" ]] && continue
       deps_lines+=("${dep_type}|${dep_name}|${check_cmd}")
     done < <(read_package_sysdeps_lines "build")
+  fi
+
+  if [[ "${_want_python_wheels:-0}" == "1" ]]; then
+    while IFS='|' read -r dep_type dep_name check_cmd; do
+      [[ -z "${dep_type}" || -z "${dep_name}" || -z "${check_cmd}" ]] && continue
+      deps_lines+=("${dep_type}|${dep_name}|${check_cmd}")
+    done < <(read_sysdeps_lines_from_xml_file "${REPO_ROOT}/build/package_python.xml")
   fi
 
   local is_ros2_package=0
